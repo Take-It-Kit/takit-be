@@ -1,3 +1,6 @@
+/* 
+ * Copyright (c) TAKIT 
+ */
 package com.takit;
 
 import org.junit.jupiter.api.Test;
@@ -8,8 +11,6 @@ import org.springframework.context.annotation.Import;
 @Import(TestcontainersConfig.class)
 class TakitApplicationTests {
 
-	@Test
-	void contextLoads() {
-	}
-
+  @Test
+  void contextLoads() {}
 }
