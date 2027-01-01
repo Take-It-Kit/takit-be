@@ -1,0 +1,62 @@
+# 개발 환경용 앱 컨테이너
+# DB와 Redis는 docker-compose-dev.yml 에서 먼저 실행한다 (CD가 healthy까지 대기)
+name: takit-app
+
+services:
+  takit-dev:
+    image: ${DOCKER_USERNAME:?}/${DEV_DOCKER_REPO:?}:${IMAGE_TAG:-latest}
+    container_name: takit-dev
+    ports:
+      - "127.0.0.1:8080:8080"   # 서버 안에서만 접속, 외부는 Nginx를 거침
+    environment:
+      # Spring 설정
+      SPRING_PROFILES_ACTIVE: ${SPRING_PROFILES_ACTIVE:-dev}
+      TZ: Asia/Seoul
+
+      # Database 설정
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgresql:5432/${DB_NAME:?}
+      SPRING_DATASOURCE_USERNAME: ${DB_USERNAME:?}
+      SPRING_DATASOURCE_PASSWORD: ${DB_PASSWORD:?}
+
+      # Redis 설정
+      SPRING_DATA_REDIS_HOST: redis
+      SPRING_DATA_REDIS_PORT: 6379
+      SPRING_DATA_REDIS_PASSWORD: ${REDIS_PASSWORD:?}
+
+      # JVM 옵션
+      JAVA_OPTS: >-
+        -Xms256m
+        -Xmx512m
+        -XX:+UseG1GC
+        -XX:MaxGCPauseMillis=200
+        -Dfile.encoding=UTF-8
+        -Duser.timezone=Asia/Seoul
+
+    healthcheck:
+      test: [ "CMD", "curl", "-f", "http://localhost:8080/actuator/health" ]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 120s
+      start_interval: 5s   # 시작 중에는 5초마다 확인해 배포 대기 시간을 줄임
+
+    networks:
+      - takit-network
+
+    restart: unless-stopped
+
+    deploy:
+      resources:
+        limits:
+          cpus: '1.0'
+          memory: 1G
+
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+networks:
+  takit-network:
+    external: true
