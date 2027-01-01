@@ -12,6 +12,7 @@ services:
       - ./nginx/conf.d:/etc/nginx/conf.d:ro
       - ./nginx/certbot:/var/www/certbot:ro
       - /etc/letsencrypt:/etc/letsencrypt:ro
+      - ./nginx/auth:/etc/nginx/auth:ro
     networks:
       - takit-network
     restart: unless-stopped
@@ -76,6 +77,7 @@ services:
     environment:
       - TZ=Asia/Seoul
       - DOZZLE_LEVEL=info
+      - DOZZLE_BASE=/dozzle
       - DOZZLE_TAILSIZE=300
       - DOZZLE_FILTER=status=running
     volumes:
