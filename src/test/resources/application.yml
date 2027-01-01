@@ -14,3 +14,7 @@ jwt:
 
 cors:
   allowed-origins: http://localhost:3000
+
+monitoring:
+  allowed-ip: 127.0.0.1
+
