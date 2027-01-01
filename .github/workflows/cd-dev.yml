@@ -1,0 +1,124 @@
+name: CD - Development
+
+on:
+  push:
+    branches: [ "develop" ]
+
+# 연속으로 push해도 배포가 겹치지 않고 순서대로 실행
+concurrency:
+  group: cd-development
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    environment: development
+
+    steps:
+      - name: Checkout repository (with submodules)
+        uses: actions/checkout@v4
+        with:
+          token: ${{ secrets.GIT_ACTION_TOKEN }}
+          submodules: true
+
+      - name: Docker Hub Login
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKER_USERNAME }}
+          password: ${{ secrets.DOCKER_PASSWORD }}
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Docker Build & Push
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./docker/Dockerfile
+          push: true
+          tags: |
+            ${{ secrets.DOCKER_USERNAME }}/${{ secrets.DEV_DOCKER_REPO }}:latest
+            ${{ secrets.DOCKER_USERNAME }}/${{ secrets.DEV_DOCKER_REPO }}:latest-${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  deploy:
+    runs-on: ubuntu-latest
+    needs: build
+    environment: development
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      # 비밀값의 %, $, 따옴표가 깨지지 않도록 환경변수를 거쳐 파일로 저장
+      - name: Create .env
+        env:
+          ENV_FILE: ${{ secrets.DEV_ENV_FILE }}
+          DOCKER_USERNAME: ${{ secrets.DOCKER_USERNAME }}
+          DEV_DOCKER_REPO: ${{ secrets.DEV_DOCKER_REPO }}
+          IMAGE_TAG: latest-${{ github.sha }}
+        run: |
+          umask 077
+          {
+            printf '%s\n' "$ENV_FILE" | tr -d '\r'
+            printf 'DOCKER_USERNAME=%s\n' "$DOCKER_USERNAME"
+            printf 'DEV_DOCKER_REPO=%s\n' "$DEV_DOCKER_REPO"
+            printf 'IMAGE_TAG=%s\n' "$IMAGE_TAG"
+          } > docker/dev/.env
+
+      - name: Copy files to Server
+        uses: appleboy/scp-action@v1
+        with:
+          host: ${{ secrets.DEV_SSH_HOST }}
+          port: ${{ secrets.SSH_PORT }}
+          username: ${{ secrets.SSH_USERNAME }}
+          key: ${{ secrets.DEV_SSH_PRIVATE_KEY }}
+          source: "docker/dev/docker-compose-dev.yml,docker/dev/docker-compose-dev-app.yml,docker/dev/nginx/conf.d,docker/dev/.env"
+          target: "/home/${{ secrets.SSH_USERNAME }}/app"
+
+      - name: Deploy on Development Server
+        uses: appleboy/ssh-action@v1
+        env:
+          DOCKER_USERNAME: ${{ secrets.DOCKER_USERNAME }}
+          DOCKER_READ_TOKEN: ${{ secrets.DOCKER_READ_TOKEN }}
+        with:
+          host: ${{ secrets.DEV_SSH_HOST }}
+          port: ${{ secrets.SSH_PORT }}
+          username: ${{ secrets.SSH_USERNAME }}
+          key: ${{ secrets.DEV_SSH_PRIVATE_KEY }}
+          envs: DOCKER_USERNAME,DOCKER_READ_TOKEN
+          script: |
+            set -euo pipefail
+            cd ~/app/docker/dev
+            chmod 600 .env
+            
+            echo "🟢 [DEV] Docker Hub 로그인"
+            printf '%s' "$DOCKER_READ_TOKEN" \
+              | docker login -u "$DOCKER_USERNAME" --password-stdin
+
+            echo "🟢 [DEV] 네트워크 확인"
+            docker network inspect takit-network >/dev/null 2>&1 \
+              || docker network create takit-network
+
+            # pull을 하지 않으므로 이미지가 없을 때만 다운로드,
+            # 설정이 바뀐 컨테이너만 재생성
+            echo "🟢 [DEV] 공용 스택 확인"
+            docker compose -f docker-compose-dev.yml up -d --wait --wait-timeout 180
+
+            echo "🟢 [DEV] Nginx 설정 반영"
+            docker exec nginx nginx -t
+            docker exec nginx nginx -s reload
+
+            echo "🟢 [DEV] 앱 배포"
+            docker compose -f docker-compose-dev-app.yml pull
+            if ! docker compose -f docker-compose-dev-app.yml up -d --wait --wait-timeout 240; then
+              echo "❌ [DEV] 헬스체크 실패, 최근 로그:"
+              docker logs --tail 100 takit-dev || true
+              exit 1
+            fi
+
+            echo "🟢 [DEV] 만든 지 7일이 지난 미사용 이미지 정리"
+            docker image prune -af --filter "until=168h"
+
+            echo "✅ [DEV] 배포 완료"
